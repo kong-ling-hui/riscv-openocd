@@ -408,6 +408,8 @@ uint32_t riscv_batch_get_dmi_read_data(const struct riscv_batch *batch, size_t k
 
 void riscv_batch_add_nop(struct riscv_batch *batch)
 {
+    // for nanhu-v5
+    LOG_DEBUG(">>>used_scans:%lu, allocated_scans:%lu\n", batch->used_scans, batch->allocated_scans);
 	assert(batch->used_scans < batch->allocated_scans);
 	struct scan_field *field = batch->fields + batch->used_scans;
 

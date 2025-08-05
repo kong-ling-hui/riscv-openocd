@@ -463,6 +463,74 @@ static int dm_read_exec(struct target *target, uint32_t *value, uint32_t address
 	riscv_batch_free(batch);
 	return res;
 }
+// for nanhu-v5
+
+/* It is expected that during creation of the batch
+ * "riscv_batch_add_dm_write(..., false)" was not used.
+ */
+static int nanhu_batch_run_timeout(struct target *target, struct riscv_batch *batch)
+{
+	RISCV013_INFO(info);
+	select_dmi(target->tap);
+	riscv_batch_add_nop(batch);
+	riscv_batch_add_nop(batch);
+
+	size_t finished_scans = 0;
+	const time_t start = time(NULL);
+	const unsigned int old_base_delay = riscv_scan_get_delay(&info->learned_delays,
+			RISCV_DELAY_BASE);
+	int result;
+	do {
+		RISCV_INFO(r);
+		result = riscv_batch_run_from(batch, finished_scans,
+				&info->learned_delays,
+				/*resets_delays*/  r->reset_delays_wait >= 0,
+				r->reset_delays_wait);
+		if (result != ERROR_OK)
+			return result;
+		const size_t new_finished_scans = riscv_batch_finished_scans(batch);
+		assert(new_finished_scans >= finished_scans);
+		decrement_reset_delays_counter(target, new_finished_scans - finished_scans);
+		finished_scans = new_finished_scans;
+		if (!riscv_batch_was_batch_busy(batch)) {
+			assert(finished_scans == batch->used_scans);
+			return ERROR_OK;
+		}
+		result = increase_dmi_busy_delay(target);
+		if (result != ERROR_OK)
+			return result;
+	} while (time(NULL) - start < riscv_get_command_timeout_sec());
+
+	assert(result == ERROR_OK);
+	assert(riscv_batch_was_batch_busy(batch));
+
+	/* Reset dmi_busy_delay, so the value doesn't get too big. */
+	LOG_TARGET_DEBUG(target, "%s delay is restored to %u.",
+			riscv_scan_delay_class_name(RISCV_DELAY_BASE),
+			old_base_delay);
+	riscv_scan_set_delay(&info->learned_delays, RISCV_DELAY_BASE,
+			old_base_delay);
+
+	LOG_TARGET_ERROR(target, "DMI operation didn't complete in %d seconds. "
+			"The target is either really slow or broken. You could increase "
+			"the timeout with riscv set_command_timeout_sec.",
+			riscv_get_command_timeout_sec());
+	return ERROR_TIMEOUT_REACHED;
+}
+static int nanhu_dmi_write(struct target *target, uint32_t address, uint32_t value)
+{
+	struct riscv_batch *batch = riscv_batch_alloc(target, 2);
+	riscv_batch_add_dmi_write(batch, address, value, /*read_back*/ true,
+			RISCV_DELAY_BASE);
+	int res = nanhu_batch_run_timeout(target, batch);
+	riscv_batch_free(batch);
+	return res;
+}
+
+static int nanhu_dm_write(struct target *target, uint32_t address, uint32_t value)
+{
+	return nanhu_dmi_write(target, riscv013_get_dmi_address(target, address), value);
+}
 
 static int dmi_write(struct target *target, uint32_t address, uint32_t value)
 {
@@ -2908,7 +2976,7 @@ static int deassert_reset(struct target *target)
 		if (result != ERROR_OK)
 			return result;
 	}
-	result = dm_write(target, DM_DMCONTROL, control);
+	result = nanhu_dm_write(target, DM_DMCONTROL, control);
 	if (result != ERROR_OK)
 		return result;
 
